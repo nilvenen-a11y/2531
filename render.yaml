@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: autoproof-proofv4-api
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: autoproof-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: AVC_BASE_URL
+        value: https://api.avtovincod.ru
+      - key: AVC_TOKEN
+        sync: false
+      - key: CONTACTS_DB
+        value: /app/data/contacts.db
+      - key: CONTACTS_ENCRYPTION_KEY
+        generateValue: true
+      - key: CONTACTS_HASH_KEY
+        generateValue: true
