@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -57,6 +58,10 @@ private fun AutoProofApp() {
     var providerStatus by remember { mutableStateOf("Реальные данные ещё не запрашивались") }
     var publicOffers by remember { mutableStateOf(emptyList<PublicOffer>()) }
     var offersStatus by remember { mutableStateOf("Объявления ещё не искались") }
+    var reportQuote by remember { mutableStateOf<ReportQuote?>(null) }
+    var quoteStatus by remember { mutableStateOf("Смета ещё не рассчитана") }
+    var purchaseLoading by remember { mutableStateOf(false) }
+    var purchaseKey by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -102,32 +107,46 @@ private fun AutoProofApp() {
                             if (plate.isNotBlank()) {
                                 vehicle = "Автомобиль · ${plate.uppercase()}"
                                 started = true
-                                providerStatus = "Подготавливаем проверку только по госномеру…"
+                                providerStatus = "Готовим бесплатную предварительную информацию…"
+                                quoteStatus = "Рассчитываем стоимость отчёта без списания…"
+                                reportQuote = null
                                 screen = Screen.REPORT
                                 scope.launch {
                                     val basic = try { AutoProofApi.freePlateCheck(plate) }
-                                    catch (e: Exception) { "Базовая проверка по госномеру: ${e.message ?: "нет соединения"}." }
-                                    val avcData = try { AutoProofApi.plateData(plate) }
-                                    catch (e: Exception) { "Автоматические проверки AvtoVinCod не выполнены: ${e.message ?: "нет соединения"}. Проверьте server/config.json на сервере." }
-                                    val accidents = try { AutoProofApi.plateAccidents(plate) }
-                                    catch (e: Exception) { "История ДТП пока недоступна: ${e.message ?: "нет соединения"}. Проверьте avc_token в server/config.json на сервере." }
-                                    val contact = try { AutoProofApi.lookupOwnerContact(plate) }
-                                    catch (e: Exception) { "\n\nКонтакт владельца пока недоступен: ${e.message ?: "нет соединения"}." }
-                                    val offers = try { AutoProofApi.plateOffers(plate) }
-                                    catch (e: Exception) {
-                                        offersStatus = "Поиск объявлений не выполнен: ${e.message ?: "нет соединения"}"
-                                        emptyList()
+                                    catch (e: Exception) { "Бесплатная проверка: ${e.message ?: "нет соединения"}." }
+                                    providerStatus = basic
+                                    try {
+                                        reportQuote = AutoProofApi.quoteReport(plate)
+                                        val q = reportQuote!!
+                                        quoteStatus = "Предварительная стоимость: %.2f ₽. Баланс: %s".format(
+                                            java.util.Locale("ru", "RU"), q.estimate,
+                                            q.balance?.let { "%.2f ₽".format(java.util.Locale("ru", "RU"), it) } ?: "не указан"
+                                        )
+                                    } catch (e: Exception) {
+                                        quoteStatus = "Не удалось рассчитать стоимость: ${e.message ?: "ошибка соединения"}"
                                     }
-                                    publicOffers = offers
-                                    offersStatus = if (offers.isEmpty()) "Поставщик не вернул публичных объявлений со ссылками." else "Найдено публичных объявлений: ${offers.size}"
-                                    providerStatus = basic + "\n\n" + avcData + "\n\n" + accidents + contact
                                 }
                             }
                         }
                     )
                     Screen.INSPECTION -> InspectionScreen(checkedItems, { checkedItems = it }, notes, { notes = it })
                     Screen.GARAGE -> GarageScreen(started, vehicle) { screen = Screen.REPORT }
-                    Screen.REPORT -> ReportScreen(started, vehicle, vin, plate, checkedItems.size, providerStatus, publicOffers, offersStatus, onInspect = { screen = Screen.INSPECTION }, onCheck = { screen = Screen.CHECK })
+                    Screen.REPORT -> ReportScreen(started, vehicle, vin, plate, checkedItems.size, providerStatus, publicOffers, offersStatus, reportQuote, quoteStatus, purchaseLoading,
+                        onPurchase = { pin ->
+                            if (!purchaseLoading) scope.launch {
+                                purchaseLoading = true
+                                providerStatus = "Покупаем отчёт через AvtoVinCod…"
+                                try {
+                                    if (purchaseKey.isBlank()) purchaseKey = java.util.UUID.randomUUID().toString()
+                                    providerStatus = AutoProofApi.purchaseReport(plate, purchaseKey, pin)
+                                    purchaseKey = ""
+                                } catch (e: Exception) {
+                                    providerStatus = "Покупка не подтверждена: ${e.message ?: "ошибка соединения"}. Повтор использует тот же ключ защиты от двойного списания; если статус неясен, сначала проверь историю AvtoVinCod."
+                                }
+                                purchaseLoading = false
+                            }
+                        },
+                        onInspect = { screen = Screen.INSPECTION }, onCheck = { screen = Screen.CHECK })
                 }
             }
         }
@@ -273,8 +292,10 @@ private fun GarageScreen(hasCar: Boolean, vehicle: String, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: String, count: Int, providerStatus: String, publicOffers: List<PublicOffer>, offersStatus: String, onInspect: () -> Unit, onCheck: () -> Unit) {
+private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: String, count: Int, providerStatus: String, publicOffers: List<PublicOffer>, offersStatus: String, quote: ReportQuote?, quoteStatus: String, purchaseLoading: Boolean, onPurchase: (String) -> Unit, onInspect: () -> Unit, onCheck: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var confirmPurchase by remember(plate) { mutableStateOf(false) }
+    var purchasePin by remember(plate) { mutableStateOf("") }
     val plateOnly = vin.isBlank() && plate.isNotBlank()
     val officialSources = if (plateOnly) listOf(
         "Госуслуги — поиск по госномеру + СТС (официально)" to "https://www.gosuslugi.ru/600308/1/form",
@@ -308,6 +329,19 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
                         Text(providerStatus, color = if (providerStatus.startsWith("Отчёт получен")) Mint else Color(0xFFFFC56D), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                     Text("Результат зависит от доступности источников и договора поставщика. Отсутствие записи не доказывает отсутствие события.", color = Muted, fontSize = 12.sp)
+                }
+            }
+            if (plate.isNotBlank()) {
+                Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Платный отчёт AvtoVinCod", fontWeight = FontWeight.Bold)
+                        Text(quoteStatus, color = Muted, fontSize = 13.sp)
+                        Text("Быстрый отчёт. Максимальное списание ограничено 50 ₽. Деньги списывает только AvtoVinCod; пропущенные и неуспешные блоки не оплачиваются.", color = Muted, fontSize = 12.sp)
+                        Button(onClick = { confirmPurchase = true }, enabled = quote != null && quote.fits && !purchaseLoading, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (purchaseLoading) "Покупка выполняется…" else quote?.let { "Купить отчёт за %.2f ₽".format(java.util.Locale("ru", "RU"), it.estimate) } ?: "Ожидаем смету")
+                        }
+                        if (quote != null && !quote.fits) Text("Недостаточно средств или отчёт не помещается в лимит. Покупка недоступна.", color = Color(0xFFFFC56D), fontSize = 12.sp)
+                    }
                 }
             }
             if (plate.isNotBlank()) Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -348,5 +382,19 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
             }
             Surface(color = Panel2, shape = RoundedCornerShape(16.dp)) { Text("Предварительная проверка не является гарантией юридической чистоты. Отсутствие сведений в открытых источниках не доказывает отсутствие ДТП, залога или ограничений.", Modifier.padding(14.dp), color = Muted, fontSize = 12.sp) }
         }
+    }
+    if (confirmPurchase && quote != null) {
+        AlertDialog(
+            onDismissRequest = { confirmPurchase = false },
+            title = { Text("Подтвердить покупку?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Запустить быстрый отчёт по номеру $plate. Максимальное списание — ${"%.2f".format(java.util.Locale("ru", "RU"), quote.maxCost)} ₽. Смета сейчас ${"%.2f".format(java.util.Locale("ru", "RU"), quote.estimate)} ₽. Деньги спишет AvtoVinCod только за выполненные блоки.")
+                    OutlinedTextField(value = purchasePin, onValueChange = { purchasePin = it.take(64) }, label = { Text("PIN покупки") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                }
+            },
+            confirmButton = { TextButton(enabled = purchasePin.length >= 4, onClick = { confirmPurchase = false; onPurchase(purchasePin) }) { Text("Купить") } },
+            dismissButton = { TextButton(onClick = { confirmPurchase = false }) { Text("Отмена") } }
+        )
     }
 }

@@ -197,3 +197,12 @@ curl -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
 Debug APK можно установить для тестирования. Release APK из CI пока не подписан ключом разработчика; для публикации в Google Play или распространения как production-сборки нужно настроить подпись через GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) и отдельный signing config. API-ключ AvtoVinCod должен оставаться только на backend-сервере, не в GitHub-публичном репозитории и не в APK.
 
 Локальная сборка требует JDK 17, Android SDK 35 и Gradle 8.9: `gradle assembleDebug`. В GitHub Actions эти инструменты устанавливаются автоматически.
+
+
+## Покупка отчёта через AvtoVinCod (v1.0.3)
+
+- Приложение сначала запрашивает смету `/report` с `dry_run=1`; этот шаг бесплатный.
+- Покупка доступна только после явного подтверждения в приложении и ввода PIN.
+- Для защиты от посторонних покупок задайте на сервере `avc_report_purchase_pin` в `server/config.json` (не менее 4 символов). Не публикуйте PIN и не отправляйте его в чат.
+- Покупка отправляется только на сервер AutoProof, который вызывает AvtoVinCod `/report` с `preset=quick`, `max_cost=50`, `fit=1` и `Idempotency-Key`. Максимальное списание ограничено 50 ₽; фактическое списание и статусы блоков возвращаются в отчёт.
+- Если запрос оборвался и результат покупки неизвестен, проверьте историю операций AvtoVinCod перед повтором. Повтор из той же сессии использует тот же ключ идемпотентности.

@@ -8,11 +8,65 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class PublicOffer(val title: String, val details: String, val url: String)
+data class ReportQuote(val estimate: Double, val balance: Double?, val fits: Boolean, val maxCost: Double)
 
 /** Change to your deployed HTTPS backend before release. Emulator localhost alias: 10.0.2.2 */
 private val AUTO_PROOF_API_BASE = BuildConfig.AUTO_PROOF_API_BASE.trimEnd('/')
 
 object AutoProofApi {
+
+    private fun reportRequest(plate: String, path: String, idempotencyKey: String? = null, pin: String? = null): JSONObject {
+        val body = JSONObject().put("plate", plate.trim().uppercase())
+        if (idempotencyKey != null) body.put("idempotency_key", idempotencyKey)
+        if (pin != null) body.put("pin", pin)
+        val connection = (URL("$AUTO_PROOF_API_BASE/api/v1/report/$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 12000
+            readTimeout = if (path == "purchase") 115000 else 30000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val response = stream.bufferedReader().use { it.readText() }
+        if (code !in 200..299) {
+            val detail = runCatching { JSONObject(response).optString("detail") }.getOrNull()
+            throw IllegalStateException(detail?.takeIf { it.isNotBlank() } ?: "Ошибка сервера: HTTP $code")
+        }
+        return JSONObject(response)
+    }
+
+    suspend fun quoteReport(plate: String): ReportQuote = withContext(Dispatchers.IO) {
+        require(AUTO_PROOF_API_BASE.startsWith("https://") || BuildConfig.DEBUG) { "Для релизной версии нужен HTTPS-сервер AutoProof." }
+        val json = reportRequest(plate, "quote")
+        val estimate = json.optDouble("estimate_max", Double.NaN)
+        if (estimate.isNaN()) throw IllegalStateException("Поставщик не вернул стоимость отчёта")
+        ReportQuote(estimate, if (json.isNull("balance")) null else json.optDouble("balance"), json.optBoolean("fits"), json.optDouble("max_cost", 50.0))
+    }
+
+    suspend fun purchaseReport(plate: String, idempotencyKey: String, pin: String): String = withContext(Dispatchers.IO) {
+        require(AUTO_PROOF_API_BASE.startsWith("https://") || BuildConfig.DEBUG) { "Для релизной версии нужен HTTPS-сервер AutoProof." }
+        val json = reportRequest(plate, "purchase", idempotencyKey, pin)
+        val blocks = json.optJSONArray("blocks")
+        buildString {
+            append("ОТЧЁТ AVTOVINCOD ПО ГОСНОМЕРУ\\n")
+            append("Госномер: ${json.optString("plate")}\\n")
+            append("Статус: ${json.optString("status")}\\n")
+            append("Списано: ${json.opt("charged") ?: 0} ₽\\n")
+            if (!json.isNull("balance")) append("Остаток баланса: ${json.opt("balance")} ₽\\n")
+            append("ID отчёта: ${json.optString("report_id")}\\n\\n")
+            if (blocks != null) for (i in 0 until blocks.length()) {
+                val block = blocks.optJSONObject(i) ?: continue
+                append("• ${block.optString("name", block.optString("code"))}: ${block.optString("status")}\\n")
+                if (block.has("charged") && block.optDouble("charged") > 0) append("  Списано: ${block.opt("charged")} ₽\\n")
+            }
+            append("\\n${json.optString("notice")}")
+        }
+    }
+
+
     suspend fun freeCheck(vin: String): String = withContext(Dispatchers.IO) {
         val encodedVin = java.net.URLEncoder.encode(vin.trim().uppercase(), "UTF-8")
         val base = AUTO_PROOF_API_BASE
