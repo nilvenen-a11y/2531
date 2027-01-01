@@ -8,17 +8,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class PublicOffer(val title: String, val details: String, val url: String)
-data class ReportQuote(val estimate: Double, val balance: Double?, val fits: Boolean, val maxCost: Double)
+data class ReportQuote(val estimate: Double, val balance: Double?, val fits: Boolean)
 
 /** Change to your deployed HTTPS backend before release. Emulator localhost alias: 10.0.2.2 */
 private val AUTO_PROOF_API_BASE = BuildConfig.AUTO_PROOF_API_BASE.trimEnd('/')
 
 object AutoProofApi {
 
-    private fun reportRequest(plate: String, path: String, idempotencyKey: String? = null, pin: String? = null): JSONObject {
+    private fun reportRequest(plate: String, path: String, idempotencyKey: String? = null): JSONObject {
         val body = JSONObject().put("plate", plate.trim().uppercase())
         if (idempotencyKey != null) body.put("idempotency_key", idempotencyKey)
-        if (pin != null) body.put("pin", pin)
         val connection = (URL("$AUTO_PROOF_API_BASE/api/v1/report/$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 12000
@@ -43,12 +42,12 @@ object AutoProofApi {
         val json = reportRequest(plate, "quote")
         val estimate = json.optDouble("estimate_max", Double.NaN)
         if (estimate.isNaN()) throw IllegalStateException("Поставщик не вернул стоимость отчёта")
-        ReportQuote(estimate, if (json.isNull("balance")) null else json.optDouble("balance"), json.optBoolean("fits"), json.optDouble("max_cost", 50.0))
+        ReportQuote(estimate, if (json.isNull("balance")) null else json.optDouble("balance"), json.optBoolean("fits"))
     }
 
-    suspend fun purchaseReport(plate: String, idempotencyKey: String, pin: String): String = withContext(Dispatchers.IO) {
+    suspend fun purchaseReport(plate: String, idempotencyKey: String): String = withContext(Dispatchers.IO) {
         require(AUTO_PROOF_API_BASE.startsWith("https://") || BuildConfig.DEBUG) { "Для релизной версии нужен HTTPS-сервер AutoProof." }
-        val json = reportRequest(plate, "purchase", idempotencyKey, pin)
+        val json = reportRequest(plate, "purchase", idempotencyKey)
         val blocks = json.optJSONArray("blocks")
         buildString {
             append("ОТЧЁТ AVTOVINCOD ПО ГОСНОМЕРУ\\n")

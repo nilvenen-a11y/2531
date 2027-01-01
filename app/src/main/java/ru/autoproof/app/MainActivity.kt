@@ -132,13 +132,13 @@ private fun AutoProofApp() {
                     Screen.INSPECTION -> InspectionScreen(checkedItems, { checkedItems = it }, notes, { notes = it })
                     Screen.GARAGE -> GarageScreen(started, vehicle) { screen = Screen.REPORT }
                     Screen.REPORT -> ReportScreen(started, vehicle, vin, plate, checkedItems.size, providerStatus, publicOffers, offersStatus, reportQuote, quoteStatus, purchaseLoading,
-                        onPurchase = { pin ->
+                        onPurchase = {
                             if (!purchaseLoading) scope.launch {
                                 purchaseLoading = true
                                 providerStatus = "Покупаем отчёт через AvtoVinCod…"
                                 try {
                                     if (purchaseKey.isBlank()) purchaseKey = java.util.UUID.randomUUID().toString()
-                                    providerStatus = AutoProofApi.purchaseReport(plate, purchaseKey, pin)
+                                    providerStatus = AutoProofApi.purchaseReport(plate, purchaseKey)
                                     purchaseKey = ""
                                 } catch (e: Exception) {
                                     providerStatus = "Покупка не подтверждена: ${e.message ?: "ошибка соединения"}. Повтор использует тот же ключ защиты от двойного списания; если статус неясен, сначала проверь историю AvtoVinCod."
@@ -292,10 +292,9 @@ private fun GarageScreen(hasCar: Boolean, vehicle: String, onOpen: () -> Unit) {
 }
 
 @Composable
-private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: String, count: Int, providerStatus: String, publicOffers: List<PublicOffer>, offersStatus: String, quote: ReportQuote?, quoteStatus: String, purchaseLoading: Boolean, onPurchase: (String) -> Unit, onInspect: () -> Unit, onCheck: () -> Unit) {
+private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: String, count: Int, providerStatus: String, publicOffers: List<PublicOffer>, offersStatus: String, quote: ReportQuote?, quoteStatus: String, purchaseLoading: Boolean, onPurchase: () -> Unit, onInspect: () -> Unit, onCheck: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var confirmPurchase by remember(plate) { mutableStateOf(false) }
-    var purchasePin by remember(plate) { mutableStateOf("") }
     val plateOnly = vin.isBlank() && plate.isNotBlank()
     val officialSources = if (plateOnly) listOf(
         "Госуслуги — поиск по госномеру + СТС (официально)" to "https://www.gosuslugi.ru/600308/1/form",
@@ -336,11 +335,15 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Платный отчёт AvtoVinCod", fontWeight = FontWeight.Bold)
                         Text(quoteStatus, color = Muted, fontSize = 13.sp)
-                        Text("Быстрый отчёт. Максимальное списание ограничено 50 ₽. Деньги списывает только AvtoVinCod; пропущенные и неуспешные блоки не оплачиваются.", color = Muted, fontSize = 12.sp)
-                        Button(onClick = { confirmPurchase = true }, enabled = quote != null && quote.fits && !purchaseLoading, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (purchaseLoading) "Покупка выполняется…" else quote?.let { "Купить отчёт за %.2f ₽".format(java.util.Locale("ru", "RU"), it.estimate) } ?: "Ожидаем смету")
+                        Text("Полный отчёт по госномеру. Баланс и предварительная стоимость показаны ниже. Никакого лимита цены со стороны AutoProof нет: перед покупкой проверьте смету и подтвердите списание. Деньги списывает только AvtoVinCod за выполненные блоки.", color = Muted, fontSize = 12.sp)
+                        quote?.let {
+                            Text("Стоимость по смете: %.2f ₽".format(java.util.Locale("ru", "RU"), it.estimate), fontWeight = FontWeight.SemiBold)
+                            Text("Баланс AvtoVinCod: %s".format(it.balance?.let { b -> "%.2f ₽".format(java.util.Locale("ru", "RU"), b) } ?: "не получен"), color = Muted, fontSize = 13.sp)
                         }
-                        if (quote != null && !quote.fits) Text("Недостаточно средств или отчёт не помещается в лимит. Покупка недоступна.", color = Color(0xFFFFC56D), fontSize = 12.sp)
+                        Button(onClick = { confirmPurchase = true }, enabled = quote != null && quote.fits && !purchaseLoading, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (purchaseLoading) "Покупка выполняется…" else quote?.let { "Купить полный отчёт за %.2f ₽".format(java.util.Locale("ru", "RU"), it.estimate) } ?: "Ожидаем смету")
+                        }
+                        if (quote != null && !quote.fits) Text("Баланс AvtoVinCod меньше предварительной сметы. Пополните баланс поставщика.", color = Color(0xFFFFC56D), fontSize = 12.sp)
                     }
                 }
             }
@@ -389,11 +392,10 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
             title = { Text("Подтвердить покупку?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Запустить быстрый отчёт по номеру $plate. Максимальное списание — ${"%.2f".format(java.util.Locale("ru", "RU"), quote.maxCost)} ₽. Смета сейчас ${"%.2f".format(java.util.Locale("ru", "RU"), quote.estimate)} ₽. Деньги спишет AvtoVinCod только за выполненные блоки.")
-                    OutlinedTextField(value = purchasePin, onValueChange = { purchasePin = it.take(64) }, label = { Text("PIN покупки") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                    Text("Запустить ПОЛНЫЙ отчёт по номеру $plate? Предварительная смета: ${"%.2f".format(java.util.Locale("ru", "RU"), quote.estimate)} ₽. Баланс AvtoVinCod: ${quote.balance?.let { b -> "%.2f".format(java.util.Locale("ru", "RU"), b) } ?: "не получен"} ₽. Списание выполняет AvtoVinCod только за выполненные блоки.")
                 }
             },
-            confirmButton = { TextButton(enabled = purchasePin.length >= 4, onClick = { confirmPurchase = false; onPurchase(purchasePin) }) { Text("Купить") } },
+            confirmButton = { TextButton(enabled = !purchaseLoading, onClick = { confirmPurchase = false; onPurchase() }) { Text("Купить") } },
             dismissButton = { TextButton(onClick = { confirmPurchase = false }) { Text("Отмена") } }
         )
     }
