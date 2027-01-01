@@ -12,5 +12,6 @@
   "whatsapp_access_token": "",
   "whatsapp_phone_number_id": "",
   "whatsapp_public_number": "",
-  "whatsapp_graph_version": "v23.0"
+  "whatsapp_graph_version": "v23.0",
+  "avc_report_purchase_pin": ""
 }

@@ -13,8 +13,8 @@ android {
         applicationId = "ru.autoproof.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.2"
+        versionCode = 13
+        versionName = "1.0.3"
         // Cloud backend default. Override with -PAUTOPROOF_API_BASE_URL=https://your-host
         buildConfigField("String", "AUTO_PROOF_API_BASE", "\"${providers.gradleProperty("AUTOPROOF_API_BASE_URL").orElse("https://autoproof-proofv4-api.onrender.com").get()}\"")
         manifestPlaceholders["allowCleartextTraffic"] = "true"

@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, model_validator
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 CONFIG_PATH = Path(__file__).with_name("config.json")
 try:
     _FILE_CONFIG = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.exists() else {}
@@ -49,6 +49,7 @@ POLL_INTERVAL = max(1, int(setting("AUTOCODE_POLL_INTERVAL", "5")))
 POLL_ATTEMPTS = max(1, min(int(setting("AUTOCODE_POLL_ATTEMPTS", "18")), 60))
 AVC_BASE = setting("AVC_BASE_URL", "https://api.avtovincod.ru").rstrip("/")
 AVC_TOKEN = setting("AVC_TOKEN")
+AVC_REPORT_PURCHASE_PIN = setting("AVC_REPORT_PURCHASE_PIN")
 CONTACTS_DB = setting("CONTACTS_DB", "/app/data/contacts.db")
 CONTACTS_ENCRYPTION_KEY = setting("CONTACTS_ENCRYPTION_KEY")
 CONTACTS_HASH_KEY = setting("CONTACTS_HASH_KEY")
@@ -325,6 +326,105 @@ async def avc_request(path: str, params: dict[str, str], timeout: float = 90.0) 
     if not isinstance(data, dict):
         raise HTTPException(502, "Неожиданный формат ответа AvtoVinCod")
     return data
+
+
+
+
+class AvcReportRequest(BaseModel):
+    plate: str = Field(min_length=6, max_length=12)
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    pin: Optional[str] = Field(default=None, min_length=4, max_length=64)
+
+
+def normalize_report_plate(value: str) -> str:
+    normalized = re.sub(r"[\\s-]+", "", value.strip().upper()).replace("Ё", "Е")
+    if not re.fullmatch(r"[АВЕКМНОРСТУХ]\\d{3}[АВЕКМНОРСТУХ]{2}\\d{2,3}", normalized):
+        raise HTTPException(422, "Введите российский госномер в формате А000АА000")
+    return normalized
+
+
+async def avc_report_call(method: str, plate: str, idempotency_key: Optional[str] = None) -> dict[str, Any]:
+    if not AVC_TOKEN:
+        raise HTTPException(503, "AvtoVinCod не настроен: проверьте токен на сервере")
+    params = {
+        "plate": plate,
+        "preset": "quick",
+        "max_cost": "50",
+        "fit": "1",
+        "dry_run": "1" if method == "quote" else "0",
+        "wait": "25",
+    }
+    headers = {
+        "Authorization": f"Bearer {AVC_TOKEN}",
+        "Accept": "application/json",
+        "User-Agent": f"AutoProof/{APP_VERSION}",
+    }
+    if method == "purchase":
+        headers["Idempotency-Key"] = idempotency_key or str(uuid.uuid4())
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(110.0, connect=10.0)) as client:
+            response = await client.request(method="GET" if method == "quote" else "POST",
+                                            url=f"{AVC_BASE}/report", params=params, headers=headers)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "AvtoVinCod не ответил вовремя. Повторять покупку можно только с тем же ключом.") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Не удалось связаться с AvtoVinCod") from exc
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, "AvtoVinCod вернул некорректный ответ") from exc
+    if response.status_code >= 400:
+        detail = payload.get("error") or payload.get("message") or payload.get("code") or f"HTTP {response.status_code}"
+        status = 402 if response.status_code == 402 else (response.status_code if response.status_code in (400, 401, 403, 404, 429) else 502)
+        raise HTTPException(status, f"AvtoVinCod: {detail}")
+    if not isinstance(payload, dict):
+        raise HTTPException(502, "Неожиданный формат отчёта AvtoVinCod")
+    return payload
+
+
+@app.post("/api/v1/report/quote")
+async def avc_report_quote(request: AvcReportRequest):
+    """Price preview only: dry_run=1 never starts paid blocks."""
+    plate = normalize_report_plate(request.plate)
+    result = await avc_report_call("quote", plate)
+    cost = result.get("cost") or {}
+    return {
+        "plate": plate,
+        "preset": "quick",
+        "max_cost": 50,
+        "estimate_max": cost.get("estimate_max"),
+        "balance": cost.get("balance"),
+        "fits": cost.get("fits"),
+        "currency": cost.get("currency", "RUB"),
+        "blocks": result.get("blocks", []),
+        "dry_run": True,
+    }
+
+
+@app.post("/api/v1/report/purchase")
+async def avc_report_purchase(request: AvcReportRequest):
+    """Starts a capped paid report; caller supplies a stable idempotency key."""
+    plate = normalize_report_plate(request.plate)
+    if not AVC_REPORT_PURCHASE_PIN:
+        raise HTTPException(503, "Покупка отключена: администратор должен задать AVC_REPORT_PURCHASE_PIN на сервере")
+    if not request.pin or not hmac.compare_digest(request.pin, AVC_REPORT_PURCHASE_PIN):
+        raise HTTPException(403, "Неверный PIN подтверждения покупки")
+    key = request.idempotency_key or str(uuid.uuid4())
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", key):
+        raise HTTPException(422, "Некорректный ключ операции")
+    result = await avc_report_call("purchase", plate, key)
+    cost = result.get("cost") or {}
+    return {
+        "plate": plate,
+        "report_id": result.get("id"),
+        "status": result.get("status", "done"),
+        "charged": cost.get("charged", 0),
+        "balance": cost.get("balance"),
+        "estimate_max": cost.get("estimate_max"),
+        "progress": result.get("progress"),
+        "blocks": result.get("blocks", []),
+        "notice": "Списание выполняет только AvtoVinCod. Оплачиваются только выполненные блоки.",
+    }
 
 
 @app.get("/api/v1/plate-data")
