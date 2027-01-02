@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$API_BASE_URL" ]; then
-            gradle --no-daemon --stacktrace clean assembleDebug assembleRelease -PAUTOPROOF_API_BASE_URL="$API_BASE_URL"
+            gradle --no-daemon --stacktrace -PAUTOPROOF_API_BASE_URL="$API_BASE_URL" clean assembleDebug assembleRelease
           else
             gradle --no-daemon --stacktrace clean assembleDebug assembleRelease
           fi
