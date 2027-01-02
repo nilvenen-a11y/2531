@@ -107,20 +107,9 @@ private fun AutoProofApp() {
                                 scope.launch {
                                     val basic = try { AutoProofApi.freePlateCheck(plate) }
                                     catch (e: Exception) { "Базовая проверка по госномеру: ${e.message ?: "нет соединения"}." }
-                                    val avcData = try { AutoProofApi.plateData(plate) }
-                                    catch (e: Exception) { "Автоматические проверки AvtoVinCod не выполнены: ${e.message ?: "нет соединения"}. Проверьте server/config.json на сервере." }
-                                    val accidents = try { AutoProofApi.plateAccidents(plate) }
-                                    catch (e: Exception) { "История ДТП пока недоступна: ${e.message ?: "нет соединения"}. Проверьте avc_token в server/config.json на сервере." }
-                                    val contact = try { AutoProofApi.lookupOwnerContact(plate) }
-                                    catch (e: Exception) { "\n\nКонтакт владельца пока недоступен: ${e.message ?: "нет соединения"}." }
-                                    val offers = try { AutoProofApi.plateOffers(plate) }
-                                    catch (e: Exception) {
-                                        offersStatus = "Поиск объявлений не выполнен: ${e.message ?: "нет соединения"}"
-                                        emptyList()
-                                    }
-                                    publicOffers = offers
-                                    offersStatus = if (offers.isEmpty()) "Поставщик не вернул публичных объявлений со ссылками." else "Найдено публичных объявлений: ${offers.size}"
-                                    providerStatus = basic + "\n\n" + avcData + "\n\n" + accidents + contact
+                                    publicOffers = emptyList()
+                                    offersStatus = "Платные источники не запускались."
+                                    providerStatus = basic + "\n\nПлатные проверки не запускались. Для полного отчёта сначала будет показана стоимость; покупка — только после вашего подтверждения."
                                 }
                             }
                         }
@@ -275,6 +264,10 @@ private fun GarageScreen(hasCar: Boolean, vehicle: String, onOpen: () -> Unit) {
 @Composable
 private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: String, count: Int, providerStatus: String, publicOffers: List<PublicOffer>, offersStatus: String, onInspect: () -> Unit, onCheck: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var previewLoading by remember { mutableStateOf(false) }
+    var previewResult by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var previewError by remember { mutableStateOf("") }
     val plateOnly = vin.isBlank() && plate.isNotBlank()
     val officialSources = if (plateOnly) listOf(
         "Госуслуги — поиск по госномеру + СТС (официально)" to "https://www.gosuslugi.ru/600308/1/form",
@@ -308,6 +301,48 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
                         Text(providerStatus, color = if (providerStatus.startsWith("Отчёт получен")) Mint else Color(0xFFFFC56D), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                     Text("Результат зависит от доступности источников и договора поставщика. Отсутствие записи не доказывает отсутствие события.", color = Muted, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                previewLoading = true
+                                previewError = ""
+                                previewResult = null
+                                try {
+                                    previewResult = AutoProofApi.previewReport(vin, plate)
+                                } catch (e: Exception) {
+                                    previewError = e.message ?: "Не удалось получить расчёт."
+                                } finally {
+                                    previewLoading = false
+                                }
+                            }
+                        },
+                        enabled = !previewLoading && (vin.isNotBlank() || plate.isNotBlank()),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (previewLoading) "Рассчитываем стоимость…" else "Узнать стоимость полного отчёта")
+                    }
+                    if (previewError.isNotBlank()) {
+                        Text(previewError, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    }
+                    previewResult?.let { result ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Предварительный расчёт", fontWeight = FontWeight.Bold)
+                            Text("Стоимость: ${result.opt("estimate_max")} ₽")
+                            Text("Баланс: ${result.opt("balance")} ₽")
+                            Text("Лимит: ${result.opt("max_cost")} ₽")
+                            Text(
+                                if (result.optBoolean("fits")) "Стоимость в лимите, средств достаточно."
+                                else if (!result.optBoolean("within_limit")) "Стоимость превышает лимит 160 ₽."
+                                else "Недостаточно средств на балансе.",
+                                color = if (result.optBoolean("fits")) Mint else Color(0xFFFFC56D)
+                            )
+                            Text(
+                                "Это только оценка. Покупка отчёта пока не включена.",
+                                color = Muted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
                 }
             }
             if (plate.isNotBlank()) Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -338,7 +373,7 @@ private fun ReportScreen(hasCar: Boolean, vehicle: String, vin: String, plate: S
             Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (plateOnly) "Проверка по госномеру без VIN" else "Бесплатные источники проверки", fontWeight = FontWeight.Bold)
-                    Text(if (plateOnly) "Отдельно загружается история ДТП из архивов AvtoVinCod и сведения о ДТП по европротоколу. Архив ГИБДД требует автоматического определения VIN; европротокол ищется непосредственно по госномеру. Личные телефоны владельцев не раскрываются." else "Откройте реестр и выполните поиск самостоятельно. AutoProof не подменяет собой государственные сервисы.", color = Muted, fontSize = 12.sp)
+                    Text(if (plateOnly) "Сейчас доступна только бесплатная базовая проверка по госномеру и переходы к внешним источникам. Платные архивы и проверки ДТП автоматически не запускались." else "Откройте реестр и выполните поиск самостоятельно. AutoProof не подменяет собой государственные сервисы.", color = Muted, fontSize = 12.sp)
                     officialSources.forEach { (label, url) ->
                         OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }, modifier = Modifier.fillMaxWidth()) {
                             Text(label, modifier = Modifier.weight(1f)); Icon(Icons.Default.OpenInNew, null, tint = Mint)

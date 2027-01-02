@@ -327,6 +327,103 @@ async def avc_request(path: str, params: dict[str, str], timeout: float = 90.0) 
     return data
 
 
+
+
+class AvcReportPreviewRequest(BaseModel):
+    vin: Optional[str] = Field(default=None, min_length=17, max_length=17)
+    plate: Optional[str] = Field(default=None, min_length=6, max_length=12)
+
+    @model_validator(mode="after")
+    def validate_identifier(self):
+        if bool(self.vin) == bool(self.plate):
+            raise ValueError("Укажите только один идентификатор: VIN или госномер")
+        if self.vin and not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", self.vin.strip().upper()):
+            raise ValueError("Некорректный VIN")
+        if self.plate and not re.fullmatch(r"[АВЕКМНОРСТУХ]\\d{3}[АВЕКМНОРСТУХ]{2}\\d{2,3}", re.sub(r"[\\s-]+", "", self.plate.strip().upper()).replace("Ё", "Е")):
+            raise ValueError("Некорректный российский госномер")
+        return self
+
+
+@app.post("/api/v1/avc/report/preview")
+async def avc_report_preview(request: AvcReportPreviewRequest):
+    """Estimate a full report cost without launching paid checks."""
+    if not AVC_TOKEN:
+        raise HTTPException(503, "AvtoVinCod не настроен")
+
+    payload = {
+        "preset": "full",
+        "dry_run": 1,
+        "max_cost": 160,
+    }
+    if request.vin:
+        payload["vin"] = request.vin.strip().upper()
+    else:
+        payload["plate"] = re.sub(
+            r"[\\s-]+", "", request.plate.strip().upper()
+        ).replace("Ё", "Е")
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+            response = await client.post(
+                f"{AVC_BASE}/report",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {AVC_TOKEN}",
+                    "Accept": "application/json",
+                    "User-Agent": f"AutoProof/{APP_VERSION}",
+                },
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, "AvtoVinCod не ответил вовремя") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Не удалось связаться с AvtoVinCod") from exc
+
+    if response.status_code in (401, 403):
+        raise HTTPException(503, "AvtoVinCod отклонил токен")
+    if response.status_code == 402:
+        raise HTTPException(402, "Недостаточно средств на балансе AvtoVinCod")
+    if response.status_code == 429:
+        raise HTTPException(503, "AvtoVinCod ограничил частоту запросов")
+    if response.status_code >= 400:
+        raise HTTPException(502, f"AvtoVinCod вернул HTTP {response.status_code}")
+
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise HTTPException(502, "AvtoVinCod вернул некорректный JSON") from exc
+
+    if not isinstance(data, dict) or not data.get("success"):
+        raise HTTPException(502, "Не удалось рассчитать стоимость отчёта")
+
+    cost = data.get("cost") or {}
+    estimate = cost.get("estimate_max")
+    balance = cost.get("balance")
+    try:
+        estimate_num = float(estimate) if estimate is not None else None
+        balance_num = float(balance) if balance is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(502, "AvtoVinCod вернул некорректную стоимость или баланс")
+
+    within_limit = estimate_num is not None and estimate_num <= 160
+    balance_sufficient = (
+        estimate_num is not None
+        and balance_num is not None
+        and balance_num >= estimate_num
+    )
+
+    return {
+        "provider": "AvtoVinCod",
+        "dry_run": True,
+        "max_cost": 160,
+        "estimate_max": estimate,
+        "balance": balance,
+        "within_limit": within_limit,
+        "balance_sufficient": balance_sufficient,
+        "fits": within_limit and balance_sufficient,
+        "blocks": data.get("blocks", []),
+        "message": "Это предварительная оценка. Платные проверки не запускались.",
+    }
+
 @app.get("/api/v1/plate-data")
 async def plate_data(plate: str = Query(..., min_length=6, max_length=12)):
     """Run AvtoVinCod checks that accept a registration plate directly."""
@@ -815,4 +912,14 @@ async def check_vehicle(req: CheckRequest):
             "Информация предоставлена коммерческим поставщиком. Отсутствие записи не доказывает отсутствие события. "
             "Сверьте документы и осмотрите автомобиль очно."
         ),
+    }
+
+@app.get("/api/v1/avc/balance")
+async def avc_balance():
+    data = await avc_request("stats.php", {})
+    return {
+        "provider": "AvtoVinCod",
+        "balance": data.get("balance"),
+        "period": data.get("period", {}),
+        "spent": data.get("spent", 0)
     }

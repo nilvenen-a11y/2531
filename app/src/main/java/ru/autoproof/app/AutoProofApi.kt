@@ -321,4 +321,49 @@ object AutoProofApi {
             connection.disconnect()
         }
     }
+
+    suspend fun previewReport(vin: String, plate: String): JSONObject = withContext(Dispatchers.IO) {
+        require(vin.isNotBlank() xor plate.isNotBlank()) {
+            "Укажите VIN или госномер."
+        }
+        require(AUTO_PROOF_API_BASE.startsWith("https://") || BuildConfig.DEBUG) {
+            "Для релизной версии нужен HTTPS-адрес сервера AutoProof."
+        }
+
+        val body = JSONObject().apply {
+            if (vin.isNotBlank()) put("vin", vin.trim().uppercase())
+            else put("plate", plate.trim().uppercase())
+        }.toString()
+
+        val connection = (URL("$AUTO_PROOF_API_BASE/api/v1/avc/report/preview").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 55000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+
+        try {
+            connection.outputStream.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream.bufferedReader().use { it.readText() }
+
+            if (code !in 200..299) {
+                val detail = runCatching {
+                    JSONObject(response).optString("detail")
+                }.getOrNull()
+                throw IllegalStateException(
+                    detail?.takeIf { it.isNotBlank() } ?: "Ошибка сервера: HTTP $code"
+                )
+            }
+            JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
 }

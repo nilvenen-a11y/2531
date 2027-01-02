@@ -16,7 +16,7 @@ android {
         versionCode = 12
         versionName = "1.0.2"
         // Cloud backend default. Override with -PAUTOPROOF_API_BASE_URL=https://your-host
-        buildConfigField("String", "AUTO_PROOF_API_BASE", "\"${providers.gradleProperty("AUTOPROOF_API_BASE_URL").orElse("https://autoproof-proofv4-api.onrender.com").get()}\"")
+        buildConfigField("String", "AUTO_PROOF_API_BASE", "\"${providers.gradleProperty("AUTOPROOF_API_BASE_URL").orElse("https://autoptooff.duckdns.org").get()}\"")
         manifestPlaceholders["allowCleartextTraffic"] = "true"
     }
     buildTypes {
@@ -26,7 +26,7 @@ android {
         getByName("release") {
             isMinifyEnabled = false
             manifestPlaceholders["allowCleartextTraffic"] = "false"
-            buildConfigField("String", "AUTO_PROOF_API_BASE", "\"${providers.gradleProperty("AUTOPROOF_API_BASE_URL").orElse("https://autoproof-proofv4-api.onrender.com").get()}\"")
+            buildConfigField("String", "AUTO_PROOF_API_BASE", "\"${providers.gradleProperty("AUTOPROOF_API_BASE_URL").orElse("https://autoptooff.duckdns.org").get()}\"")
         }
     }
     compileOptions {
