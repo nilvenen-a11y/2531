@@ -1,10 +1,10 @@
+
 name: Build AutoProof APK
 
 on:
   push:
     branches:
       - main
-      - master
   pull_request:
   workflow_dispatch:
 
@@ -61,14 +61,13 @@ jobs:
           ! grep -n 'NavigationBarItem' app/src/main/java/ru/autoproof/app/MainActivity.kt
           grep -B 1 -F 'private fun fieldColors()' app/src/main/java/ru/autoproof/app/MainActivity.kt | grep -q '@Composable'
 
-      - name: Build debug and release APKs
+      - name: Build APKs
         env:
           API_BASE_URL: ${{ vars.AUTOPROOF_API_BASE_URL }}
         run: |
           set -euo pipefail
-
           if [ -n "$API_BASE_URL" ]; then
-            gradle --no-daemon --stacktrace clean assembleDebug assembleRelease "-PAUTOPROOF_API_BASE_URL=$API_BASE_URL"
+            gradle --no-daemon --stacktrace -PAUTOPROOF_API_BASE_URL="$API_BASE_URL" clean assembleDebug assembleRelease
           else
             gradle --no-daemon --stacktrace clean assembleDebug assembleRelease
           fi
