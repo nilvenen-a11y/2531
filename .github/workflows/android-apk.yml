@@ -1,9 +1,10 @@
-
 name: Build AutoProof APK
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
   pull_request:
   workflow_dispatch:
 
@@ -14,6 +15,7 @@ jobs:
   backend-tests:
     name: Backend tests
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,6 +35,7 @@ jobs:
   android-apk:
     name: Build Android APK
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,19 +47,31 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
-        env:
-          API_BASE_URL: https://autoptooff.duckdns.org
+      - name: Verify source
         run: |
-          gradle --no-daemon clean assembleDebug assembleRelease \
-            -PAUTOPROOF_API_BASE_URL="$API_BASE_URL"
+          ! grep -n 'NavigationBarItem' app/src/main/java/ru/autoproof/app/MainActivity.kt
+          grep -B 1 -F 'private fun fieldColors()' app/src/main/java/ru/autoproof/app/MainActivity.kt | grep -q '@Composable'
+
+      - name: Build debug and release APKs
+        env:
+          API_BASE_URL: ${{ vars.AUTOPROOF_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$API_BASE_URL" ]; then
+            gradle --no-daemon --stacktrace clean assembleDebug assembleRelease "-PAUTOPROOF_API_BASE_URL=$API_BASE_URL"
+          else
+            gradle --no-daemon --stacktrace clean assembleDebug assembleRelease
+          fi
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
